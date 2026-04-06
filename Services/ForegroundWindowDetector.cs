@@ -6,6 +6,8 @@ namespace LiteTelemetryMonitor.Services;
 
 public sealed class ForegroundWindowDetector
 {
+    public sealed record ForegroundProcessInfo(int ProcessId, string ProcessName);
+
     [DllImport("user32.dll")]
     private static extern IntPtr GetForegroundWindow();
 
@@ -13,11 +15,10 @@ public sealed class ForegroundWindowDetector
     private static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint lpdwProcessId);
 
     /// <summary>
-    /// Get the process name of the currently focused/foreground window.
-    /// Returns the process name with .exe extension (e.g., "game.exe")
+    /// Get process info of the currently focused/foreground window.
     /// Returns null if unable to detect.
     /// </summary>
-    public static string? GetForegroundProcessName()
+    public static ForegroundProcessInfo? GetForegroundProcessInfo()
     {
         try
         {
@@ -33,9 +34,8 @@ public sealed class ForegroundWindowDetector
                 return null;
             }
 
-            var process = Process.GetProcessById((int)processId);
+            using var process = Process.GetProcessById((int)processId);
             var processName = process.ProcessName;
-            process.Dispose();
 
             // Return with .exe extension if not already present
             if (!processName.EndsWith(".exe", StringComparison.OrdinalIgnoreCase))
@@ -43,12 +43,20 @@ public sealed class ForegroundWindowDetector
                 processName += ".exe";
             }
 
-            return processName;
+            return new ForegroundProcessInfo((int)processId, processName);
         }
         catch
         {
             // Insufficient permissions or process no longer exists
             return null;
         }
+    }
+
+    /// <summary>
+    /// Backward-compatible helper for callers that only need process name.
+    /// </summary>
+    public static string? GetForegroundProcessName()
+    {
+        return GetForegroundProcessInfo()?.ProcessName;
     }
 }

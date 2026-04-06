@@ -7,8 +7,7 @@ namespace LiteTelemetryMonitor;
 public sealed class MainForm : Form
 {
     private readonly HardwareMonitorService _hardwareService = new();
-    private readonly PresentMonFpsService _fpsService = new();
-    private readonly PresentMonBootstrapService _presentMonBootstrapService = new();
+    private readonly FpsMonitor _fpsMonitor = new();
     private readonly MiniOverlayForm _overlayForm = new();
 
     private readonly System.Windows.Forms.Timer _timer = new() { Interval = 1000 };
@@ -24,9 +23,27 @@ public sealed class MainForm : Form
     private Button? _toggleFpsButton;
     private Button? _toggleOverlayButton;
     private Button? _toggleDisplayModeButton;
-    private bool _isPreparingFps;
     private bool _isUpdatingGpuSelection;
-    private string? _lastDetectedProcessName;
+    private int _currentTrackedPid;
+    private string? _currentTrackedProcess;
+    private int _pendingTrackedPid;
+    private string? _pendingTrackedProcess;
+    private int _pendingTrackedProcessHits;
+
+    private static readonly HashSet<string> IgnoredForegroundProcesses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "LiteTelemetryMonitor.exe",
+        "PresentMon.exe",
+        "explorer.exe",
+        "dwm.exe",
+        "taskmgr.exe",
+        "ApplicationFrameHost.exe",
+        "SearchHost.exe",
+        "StartMenuExperienceHost.exe",
+        "ShellExperienceHost.exe",
+        "sihost.exe",
+        "ctfmon.exe"
+    };
 
     private OverlayDisplayMode _overlayDisplayMode = OverlayDisplayMode.HardwareNames;
 
@@ -43,6 +60,11 @@ public sealed class MainForm : Form
         _overlayForm.SetDisplayMode(_overlayDisplayMode);
         UpdateDisplayModeButtonText();
         ShowOverlay();
+
+        _fpsMonitor.OnFpsUpdated += (current, avg) =>
+        {
+            // FPS data will be used in RefreshUi
+        };
 
         _timer.Tick += (_, _) => RefreshUi();
         _timer.Start();
@@ -157,24 +179,16 @@ public sealed class MainForm : Form
         _presentMonPathBox = new TextBox
         {
             Dock = DockStyle.Fill,
-            Text = _presentMonBootstrapService.DetectBestPath(
-                Path.Combine(AppContext.BaseDirectory, "tools", "PresentMon.exe")),
+            Text = "Auto-detected",
             ReadOnly = true
         };
 
-        var browseButton = new Button
-        {
-            Text = "Browse (optional)",
-            AutoSize = true
-        };
-        browseButton.Click += (_, _) => ChoosePresentMonPath();
-
         _toggleFpsButton = new Button
         {
-            Text = "Start FPS",
-            AutoSize = true
+            Text = "Auto (running)",
+            AutoSize = true,
+            Enabled = false
         };
-        _toggleFpsButton.Click += async (_, _) => await ToggleFpsAsync();
 
         var processLabel = new Label
         {
@@ -229,7 +243,6 @@ public sealed class MainForm : Form
 
         grid.Controls.Add(pathLabel, 0, 0);
         grid.Controls.Add(_presentMonPathBox, 1, 0);
-        grid.Controls.Add(browseButton, 2, 0);
         grid.Controls.Add(_toggleFpsButton, 3, 0);
 
         grid.Controls.Add(processLabel, 0, 1);
@@ -332,19 +345,7 @@ public sealed class MainForm : Form
         _valueLabels[key] = value;
     }
 
-    private void ChoosePresentMonPath()
-    {
-        using var dialog = new OpenFileDialog
-        {
-            Filter = "Executable (*.exe)|*.exe",
-            Title = "Choose PresentMon executable"
-        };
 
-        if (dialog.ShowDialog(this) == DialogResult.OK)
-        {
-            _presentMonPathBox!.Text = dialog.FileName;
-        }
-    }
 
     private void ToggleOverlay()
     {
@@ -403,75 +404,7 @@ public sealed class MainForm : Form
             : "Mode: Compact";
     }
 
-    private async Task ToggleFpsAsync()
-    {
-        if (_fpsService.IsRunning)
-        {
-            _fpsService.Stop();
-            _toggleFpsButton!.Text = "Start FPS";
-            SetFpsStatus("FPS: disabled", Color.DimGray);
-            return;
-        }
 
-        if (_isPreparingFps ||
-            _toggleFpsButton is null ||
-            _presentMonPathBox is null ||
-            _processNameComboBox is null)
-        {
-            return;
-        }
-
-        _isPreparingFps = true;
-        _toggleFpsButton.Enabled = false;
-
-        try
-        {
-            RefreshRunningProcesses();
-            ApplySelectedGpuFromCombo();
-
-            var processName = _processNameComboBox.Text.Trim();
-            if (string.IsNullOrWhiteSpace(processName))
-            {
-                SetFpsStatus("Please enter target game process name (example: game.exe).", Color.DarkRed);
-                return;
-            }
-
-            SetFpsStatus("Preparing PresentMon...", Color.DimGray);
-
-            var ensureResult = await _presentMonBootstrapService.EnsurePresentMonAsync(
-                _presentMonPathBox.Text.Trim());
-
-            if (!ensureResult.Success)
-            {
-                SetFpsStatus(ensureResult.Message, Color.DarkRed);
-                return;
-            }
-
-            if (!string.Equals(_presentMonPathBox.Text, ensureResult.Path, StringComparison.OrdinalIgnoreCase))
-            {
-                _presentMonPathBox.Text = ensureResult.Path;
-            }
-
-            var result = _fpsService.Start(
-                ensureResult.Path,
-                processName);
-
-            if (result.Success)
-            {
-                _toggleFpsButton.Text = "Stop FPS";
-                SetFpsStatus("FPS: running", Color.DarkGreen);
-            }
-            else
-            {
-                SetFpsStatus(result.Message, Color.DarkRed);
-            }
-        }
-        finally
-        {
-            _toggleFpsButton.Enabled = true;
-            _isPreparingFps = false;
-        }
-    }
 
     private void RefreshRunningProcesses()
     {
@@ -649,9 +582,9 @@ public sealed class MainForm : Form
     private void RefreshUi()
     {
         var snapshot = _hardwareService.ReadSnapshot();
-        var fps = _fpsService.CurrentFps;
-        var fpsServiceRunning = _fpsService.IsRunning;
-        var fpsLastError = _fpsService.LastError;
+        var fps = _fpsMonitor.CurrentFps;
+        var fpsMonitorRunning = _fpsMonitor.IsRunning;
+        var fpsLastError = _fpsMonitor.LastError;
 
         SetValue("cpuUsage", FormatPercent(snapshot.CpuUtilizationPercent));
         SetValue("cpuTemp", FormatTemperature(snapshot.CpuTemperatureC));
@@ -669,17 +602,22 @@ public sealed class MainForm : Form
             _overlayForm.UpdateTelemetry(snapshot, fps);
         }
 
-        if (fpsServiceRunning && !string.IsNullOrWhiteSpace(fpsLastError))
+        if (fpsMonitorRunning && !string.IsNullOrWhiteSpace(fpsLastError))
         {
-            SetFpsStatus($"FPS warning: {fpsLastError}", Color.DarkOrange);
+            SetFpsStatus($"FPS: {fpsLastError}", Color.DarkOrange);
         }
-        else if (fpsServiceRunning && _fpsService.HasDataTimeout())
-        {
-            SetFpsStatus("FPS: No data after 3s - check process name matches your game executable", Color.DarkRed);
-        }
-        else if (fpsServiceRunning)
+        else if (fpsMonitorRunning && fps.HasValue)
         {
             SetFpsStatus("FPS: running", Color.DarkGreen);
+        }
+        else if (fpsMonitorRunning)
+        {
+            var tracked = string.IsNullOrWhiteSpace(_currentTrackedProcess) ? "target" : _currentTrackedProcess;
+            SetFpsStatus($"FPS: waiting for frame data ({tracked})", Color.DimGray);
+        }
+        else if (!fpsMonitorRunning)
+        {
+            SetFpsStatus("FPS: waiting for game...", Color.DimGray);
         }
 
         UpdateTrackedGpuPresentation(snapshot.GpuName);
@@ -695,11 +633,58 @@ public sealed class MainForm : Form
 
         try
         {
-            var processName = ForegroundWindowDetector.GetForegroundProcessName();
-            if (!string.IsNullOrWhiteSpace(processName) && processName != _lastDetectedProcessName)
+            var foreground = ForegroundWindowDetector.GetForegroundProcessInfo();
+            if (foreground is null || string.IsNullOrWhiteSpace(foreground.ProcessName))
             {
-                _lastDetectedProcessName = processName;
+                return;
+            }
+
+            var processName = foreground.ProcessName;
+            var processId = foreground.ProcessId;
+
+            if (!IsIgnoredForegroundProcess(processName) &&
+                !string.Equals(_processNameComboBox.Text, processName, StringComparison.OrdinalIgnoreCase))
+            {
                 _processNameComboBox.Text = processName;
+            }
+
+            if (IsIgnoredForegroundProcess(processName))
+            {
+                return;
+            }
+
+            if (processId == _currentTrackedPid &&
+                string.Equals(processName, _currentTrackedProcess, StringComparison.OrdinalIgnoreCase))
+            {
+                if (!_fpsMonitor.IsRunning)
+                {
+                    StartFpsMonitoring(processName, processId);
+                }
+
+                _pendingTrackedPid = 0;
+                _pendingTrackedProcess = null;
+                _pendingTrackedProcessHits = 0;
+                return;
+            }
+
+            // Require the same candidate process to be foreground for two consecutive checks
+            // before switching tracking target to avoid rapid flips from transient windows.
+            if (processId != _pendingTrackedPid ||
+                !string.Equals(processName, _pendingTrackedProcess, StringComparison.OrdinalIgnoreCase))
+            {
+                _pendingTrackedPid = processId;
+                _pendingTrackedProcess = processName;
+                _pendingTrackedProcessHits = 1;
+                return;
+            }
+
+            _pendingTrackedProcessHits++;
+            if (_pendingTrackedProcessHits >= 2)
+            {
+                _pendingTrackedPid = 0;
+                _pendingTrackedProcess = null;
+                _pendingTrackedProcessHits = 0;
+                StartFpsMonitoring(processName, processId);
             }
         }
         catch (Exception ex)
@@ -707,6 +692,32 @@ public sealed class MainForm : Form
             // Log or silently handle errors from foreground detection.
             System.Diagnostics.Debug.WriteLine($"AutoDetectForegroundGame error: {ex.Message}");
         }
+    }
+
+    private void StartFpsMonitoring(string processName, int processId)
+    {
+        // Stop previous monitoring if running
+        if (_fpsMonitor.IsRunning)
+        {
+            _fpsMonitor.Stop();
+        }
+
+        var result = _fpsMonitor.StartByPid(processId);
+        if (!result.Success)
+        {
+            _currentTrackedPid = 0;
+            _currentTrackedProcess = null;
+            SetFpsStatus($"FPS: {result.Message}", Color.DarkRed);
+            return;
+        }
+
+        _currentTrackedPid = processId;
+        _currentTrackedProcess = processName;
+    }
+
+    private static bool IsIgnoredForegroundProcess(string processName)
+    {
+        return IgnoredForegroundProcesses.Contains(processName);
     }
 
     private void UpdateTrackedGpuPresentation(string? snapshotGpuName)
@@ -780,8 +791,8 @@ public sealed class MainForm : Form
     private void Cleanup()
     {
         _timer.Stop();
+        _timer.Dispose();
+        _fpsMonitor.Dispose();
         _overlayForm.Dispose();
-        _fpsService.Dispose();
-        _hardwareService.Dispose();
     }
 }
