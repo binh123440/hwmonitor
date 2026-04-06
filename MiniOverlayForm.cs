@@ -12,6 +12,8 @@ public sealed class MiniOverlayForm : Form
     private OverlayDisplayMode _displayMode = OverlayDisplayMode.HardwareNames;
     private string _cpuDisplayName = "CPU";
     private string _gpuDisplayName = "GPU";
+    private string? _customCpuDisplayName;
+    private string? _customGpuDisplayName;
 
     private Point _dragOffset;
     private bool _dragging;
@@ -94,6 +96,22 @@ public sealed class MiniOverlayForm : Form
         UpdateTitleTexts();
     }
 
+    public void SetCustomHardwareNames(string? cpuDisplayName, string? gpuDisplayName)
+    {
+        var normalizedCpu = NormalizeName(cpuDisplayName);
+        var normalizedGpu = NormalizeName(gpuDisplayName);
+
+        if (string.Equals(_customCpuDisplayName, normalizedCpu, StringComparison.Ordinal) &&
+            string.Equals(_customGpuDisplayName, normalizedGpu, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _customCpuDisplayName = normalizedCpu;
+        _customGpuDisplayName = normalizedGpu;
+        UpdateTitleTexts();
+    }
+
     private void BuildUi()
     {
         var root = new TableLayoutPanel
@@ -165,8 +183,8 @@ public sealed class MiniOverlayForm : Form
 
     private void UpdateTitleTexts()
     {
-        SetTitleText("cpuUsage", GetHardwareTitle(_cpuDisplayName, "CPU"));
-        SetTitleText("gpuUsage", GetHardwareTitle(_gpuDisplayName, "GPU"));
+        SetTitleText("cpuUsage", GetHardwareTitle(_customCpuDisplayName, _cpuDisplayName, "CPU"));
+        SetTitleText("gpuUsage", GetHardwareTitle(_customGpuDisplayName, _gpuDisplayName, "GPU"));
 
         SetTitleText("cpuTemp", "CPU temp");
         SetTitleText("gpuTemp", "GPU temp");
@@ -176,14 +194,29 @@ public sealed class MiniOverlayForm : Form
         SetTitleText("fps", "FPS");
     }
 
-    private string GetHardwareTitle(string displayName, string fallbackTitle)
+    private string GetHardwareTitle(string? customDisplayName, string detectedDisplayName, string fallbackTitle)
     {
+        if (!string.IsNullOrWhiteSpace(customDisplayName))
+        {
+            return customDisplayName;
+        }
+
         if (_displayMode != OverlayDisplayMode.HardwareNames)
         {
             return fallbackTitle;
         }
 
-        return string.IsNullOrWhiteSpace(displayName) ? fallbackTitle : displayName;
+        return string.IsNullOrWhiteSpace(detectedDisplayName) ? fallbackTitle : detectedDisplayName;
+    }
+
+    private static string? NormalizeName(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        return value.Trim();
     }
 
     private void SetTitleText(string key, string value)

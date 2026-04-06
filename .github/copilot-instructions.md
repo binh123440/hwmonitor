@@ -15,10 +15,11 @@
 - Reuse existing objects/services when possible.
 - Keep dependencies minimal and lightweight.
 - Favor predictable runtime behavior over clever patterns.
+- If agent wants to build the app for testing, use build.bat file that already exists in the project directory.
 
 ## Performance Rules
 
-- Never block the UI thread with long-running work.
+- Never block the UI thread with long-running work.s
 - In update loops, avoid unnecessary string/object creation.
 - Update UI values only when needed.
 - Dispose all unmanaged or heavy resources correctly.
